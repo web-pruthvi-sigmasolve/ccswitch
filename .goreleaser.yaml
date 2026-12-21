@@ -101,13 +101,12 @@ homebrew_casks:
       name: goreleaserbot
       email: bot@goreleaser.com
     # The binary is not signed or notarized, so clear the macOS quarantine flag.
+    # GoReleaser >= 2.19 writes Homebrew's declarative postflight_steps; casks are
+    # macOS-only so no OS guard is needed.
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr",
-                           args: ["-dr", "com.apple.quarantine", "#{staged_path}/ccswitch"]
-          end
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/ccswitch"]
 
 scoops:
   - name: ccswitch
