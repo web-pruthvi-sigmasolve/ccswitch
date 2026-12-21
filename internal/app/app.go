@@ -209,31 +209,32 @@ func shortUUID(u string) string {
 	return u + "…"
 }
 
-// PrimaryBucket returns the account's most active bucket (newest activity,
-// then most chats), or nil when the account has none.
-func (a *App) PrimaryBucket(acc *store.Account) *store.Bucket {
-	var best *store.Bucket
-	for _, b := range acc.Buckets {
-		switch {
-		case best == nil:
-			best = b
-		case b.LastActivity() > best.LastActivity():
-			best = b
-		case b.LastActivity() == best.LastActivity() && len(b.Entries) > len(best.Entries):
-			best = b
-		}
-	}
-	return best
-}
+// PrimaryBucket returns the account's most active bucket that holds chats
+// (newest activity, then most chats), or nil when the account has none. Empty
+// leftover folders are ignored.
+func (a *App) PrimaryBucket(acc *store.Account) *store.Bucket { return acc.PrimaryBucket() }
 
-// BucketFor returns the bucket of acc for org. An empty org means the primary
-// bucket. When org is given and the account has no such bucket, an account with
-// no buckets at all gets a not-yet-existing bucket (Path = <acc.Path>/<org>,
-// created by apply); an account with other buckets is an error.
+// BucketFor returns the bucket of acc for org. An empty org means the account's
+// active organisation (the one Claude Desktop shows) when that folder holds
+// chats, else the primary bucket, else an existing empty active folder. When org
+// is given, the account must have a folder for it, except that an account with
+// no folders at all gets a not-yet-existing bucket (Path = <acc.Path>/<org>,
+// created by apply). Use DestBucket to choose where chats are written.
 func (a *App) BucketFor(acc *store.Account, org string) (*store.Bucket, error) {
 	if org == "" {
+		active, known := a.Store.ActiveOrg(acc.UUID)
+		var activeB *store.Bucket
+		if known {
+			activeB = acc.Bucket(active)
+		}
+		if activeB != nil && !activeB.IsEmpty() {
+			return activeB, nil
+		}
 		if b := a.PrimaryBucket(acc); b != nil {
 			return b, nil
+		}
+		if activeB != nil {
+			return activeB, nil
 		}
 		return nil, NewHintError("Pass --org <uuid> to choose the folder to create.", "Account %s has no chats folder yet.", shortUUID(acc.UUID))
 	}
@@ -241,10 +242,7 @@ func (a *App) BucketFor(acc *store.Account, org string) (*store.Bucket, error) {
 		return b, nil
 	}
 	if len(acc.Buckets) == 0 {
-		if !store.IsUUID(org) {
-			return nil, NewHintError("An organisation is identified by a UUID.", "%q is not a valid organisation UUID.", org)
-		}
-		return &store.Bucket{AccountUUID: acc.UUID, OrgUUID: org, Path: filepath.Join(acc.Path, org)}, nil
+		return newBucket(acc, org)
 	}
 	var orgs []string
 	for _, b := range acc.Buckets {
@@ -253,19 +251,83 @@ func (a *App) BucketFor(acc *store.Account, org string) (*store.Bucket, error) {
 	return nil, NewHintError("Known organisations: "+strings.Join(orgs, ", ")+".", "Account %s has no folder for organisation %s.", shortUUID(acc.UUID), org)
 }
 
-// DestBucket picks the destination bucket for moving chats out of src: the
-// --org override if given, else the destination's bucket for the same org as
-// the source, else its primary bucket, else (no buckets at all) a new bucket
-// for the source's org.
-func (a *App) DestBucket(dst *store.Account, src *store.Bucket, orgFlag string) (*store.Bucket, error) {
-	if orgFlag != "" {
-		return a.BucketFor(dst, orgFlag)
+// newBucket returns a not-yet-existing bucket of acc for org (apply creates
+// the folder). org must be a valid UUID.
+func newBucket(acc *store.Account, org string) (*store.Bucket, error) {
+	if !store.IsUUID(org) {
+		return nil, NewHintError("An organisation is identified by a UUID.", "%q is not a valid organisation UUID.", org)
 	}
-	if b := dst.Bucket(src.OrgUUID); b != nil {
-		return b, nil
+	return &store.Bucket{AccountUUID: acc.UUID, OrgUUID: org, Path: filepath.Join(acc.Path, org)}, nil
+}
+
+// Reasons a destination bucket was chosen (DestChoice.Reason).
+const (
+	ReasonOrgFlag   = "--org flag"
+	ReasonActiveOrg = "active org of the destination account"
+	ReasonSameOrg   = "same org as the source"
+	ReasonMostUsed  = "most active folder"
+	ReasonNewFolder = "new folder for the source's org"
+)
+
+// DestChoice is the destination bucket plus how it was chosen.
+type DestChoice struct {
+	Bucket *store.Bucket
+	// Reason is one of the Reason* constants.
+	Reason string
+	// ActiveOrg is the organisation Claude Desktop shows for the destination
+	// account; "" when unknown.
+	ActiveOrg string
+	// Warning is non-empty when Bucket.OrgUUID differs from a known ActiveOrg:
+	// the chats would be written where the app does not look.
+	Warning string
+}
+
+// DestBucket picks the destination bucket for moving chats out of src into dst:
+//
+//  1. the --org flag (an existing or new folder);
+//  2. the destination account's active organisation, the one Claude Desktop
+//     shows (created by apply when missing);
+//  3. the destination's folder for the source's org, only if it holds chats;
+//  4. the destination's most active folder that holds chats;
+//  5. a new folder for the source's org.
+func (a *App) DestBucket(dst *store.Account, src *store.Bucket, orgFlag string) (DestChoice, error) {
+	active, known := a.Store.ActiveOrg(dst.UUID)
+	c := DestChoice{}
+	if known {
+		c.ActiveOrg = active
 	}
-	if len(dst.Buckets) == 0 {
-		return a.BucketFor(dst, src.OrgUUID)
+	switch {
+	case orgFlag != "":
+		b := dst.Bucket(orgFlag)
+		if b == nil {
+			var err error
+			if b, err = newBucket(dst, orgFlag); err != nil {
+				return DestChoice{}, err
+			}
+		}
+		c.Bucket, c.Reason = b, ReasonOrgFlag
+	case known:
+		b := dst.Bucket(active)
+		if b == nil {
+			b = &store.Bucket{AccountUUID: dst.UUID, OrgUUID: active, Path: filepath.Join(dst.Path, active)}
+		}
+		c.Bucket, c.Reason = b, ReasonActiveOrg
+	default:
+		if b := dst.Bucket(src.OrgUUID); b != nil && !b.IsEmpty() {
+			c.Bucket, c.Reason = b, ReasonSameOrg
+		} else if b := a.PrimaryBucket(dst); b != nil {
+			c.Bucket, c.Reason = b, ReasonMostUsed
+		} else {
+			nb, err := newBucket(dst, src.OrgUUID)
+			if err != nil {
+				return DestChoice{}, err
+			}
+			c.Bucket, c.Reason = nb, ReasonNewFolder
+		}
 	}
-	return a.BucketFor(dst, "")
+	if known && c.Bucket.OrgUUID != active {
+		c.Warning = fmt.Sprintf("Claude Desktop currently shows organisation %s for this account; chats written to %s will not appear in its sidebar until you switch organisation in the app.",
+			shortUUID(active), shortUUID(c.Bucket.OrgUUID))
+	}
+	return c, nil
 }

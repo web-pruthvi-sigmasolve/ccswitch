@@ -136,7 +136,10 @@ func (s *reviewScreen) header() string {
 		dir := filepath.Join(config.BackupDir(sh.d.ConfigDir), "<timestamp>")
 		b.WriteString("Backup " + st.g.arrow + " " + st.fitTail(dir, w-10) + "\n")
 	} else {
-		b.WriteString(st.dim.Render("No existing file is changed, so no backup is needed.") + "\n")
+		b.WriteString(st.dim.Render("Nothing at the destination is overwritten; added chats are recorded so ccswitch undo can remove them.") + "\n")
+	}
+	if dw := sh.destChoice.Warning; dw != "" {
+		b.WriteString(st.warn.Render(st.wrap(st.g.conflict+" "+dw, w)) + "\n")
 	}
 	if len(p.Ops) > 0 && p.Ops[0].CrossOrg {
 		b.WriteString(st.warn.Render(st.wrap(st.g.conflict+" Different organization: connectors and settings tied to the organization may not match.", w)) + "\n")

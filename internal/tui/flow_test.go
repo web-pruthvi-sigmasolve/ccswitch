@@ -339,7 +339,7 @@ func TestApplyRunsRealPlanAndDoneShowsBackup(t *testing.T) {
 	}
 }
 
-func TestDoneWithoutOverwriteNeedsNoBackup(t *testing.T) {
+func TestDoneAddOnlyRecordsBackupForUndo(t *testing.T) {
 	f := newFixture(t)
 	m := toPick(t, f.model(t))
 	p := m.cur.(*pickScreen)
@@ -349,10 +349,10 @@ func TestDoneWithoutOverwriteNeedsNoBackup(t *testing.T) {
 		}
 	}
 	m = press(t, m, "space", "enter", "enter")
-	if m.sh.result == nil || m.sh.result.Applied != 1 || m.sh.result.BackupSet != nil {
+	if m.sh.result == nil || m.sh.result.Applied != 1 || m.sh.result.BackupSet == nil {
 		t.Fatalf("result: %+v", m.sh.result)
 	}
-	if !strings.Contains(m.View(), "no backup was needed") {
+	if !strings.Contains(m.View(), "Undo with: ccswitch undo") {
 		t.Errorf("done view:\n%s", m.View())
 	}
 	if _, cmd := m.Update(kmsg("q")); cmd == nil {

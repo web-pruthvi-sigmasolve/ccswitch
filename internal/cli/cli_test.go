@@ -332,12 +332,12 @@ func TestSyncApplyAndUndo(t *testing.T) {
 		t.Fatal("destination-newer chat was modified")
 	}
 
-	// One backup set holding the merged file's original.
+	// One backup set: the merged file's original plus the added chat.
 	sets, err := backup.List(config.BackupDir(h.cfgDir))
 	if err != nil || len(sets) != 1 {
 		t.Fatalf("sets = %d, %v", len(sets), err)
 	}
-	if len(sets[0].Files) != 1 || !strings.Contains(sets[0].Note, "work -> personal") {
+	if len(sets[0].Files) != 2 || !strings.Contains(sets[0].Note, "work -> personal") {
 		t.Fatalf("unexpected set: %+v", sets[0])
 	}
 
@@ -351,18 +351,49 @@ func TestSyncApplyAndUndo(t *testing.T) {
 	if code != 0 {
 		t.Fatal(code)
 	}
-	contains(t, list, sets[0].ID, "1 file(s)")
+	contains(t, list, sets[0].ID, "2 file(s)")
 	out, _, code = h.run("undo", "--yes")
 	if code != 0 {
 		t.Fatalf("undo code %d\n%s", code, out)
 	}
-	contains(t, out, "Restored 1 file(s)", sets[0].ID)
+	contains(t, out, "Restored 1 file(s). Removed 1 added chat(s).", "remove (added by that run)", sets[0].ID)
 	if !bytes.Equal(mergedBefore, h.read("pers-srcnewer")) {
 		t.Fatal("undo did not restore the original bytes")
 	}
-	// The added chat stays (nothing is ever deleted).
-	if _, err := os.Stat(destFile(h, idMissing)); err != nil {
-		t.Fatal("undo must not delete added chats")
+	// The added chat was unchanged, so undo takes it back.
+	if _, err := os.Stat(destFile(h, idMissing)); !os.IsNotExist(err) {
+		t.Fatalf("undo should remove the unchanged added chat: %v", err)
+	}
+}
+
+func TestUndoKeepsChangedAddedChat(t *testing.T) {
+	h := setup(t)
+	if _, _, code := h.run("sync", "--from", "work", "--to", "personal", "--all", "--skip-archived", "--yes"); code != 0 {
+		t.Fatalf("sync code %d", code)
+	}
+	added := destFile(h, idMissing)
+	b, err := os.ReadFile(added)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claude Desktop touches the chat after the run.
+	if err := os.WriteFile(added, append(bytes.TrimRight(b, "\n"), []byte("\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, _ := os.ReadFile(added)
+	if bytes.Equal(changed, b) {
+		changed = append(changed, ' ')
+		if err := os.WriteFile(added, changed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, _, code := h.run("undo", "--yes")
+	if code != 0 {
+		t.Fatalf("undo code %d\n%s", code, out)
+	}
+	contains(t, out, "Removed 0 added chat(s)", "Kept 1 added chat(s) because they changed")
+	if got, err := os.ReadFile(added); err != nil || !bytes.Equal(got, changed) {
+		t.Fatalf("changed added chat must stay untouched: %v", err)
 	}
 }
 

@@ -3,12 +3,14 @@ package app
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/config"
+	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/store"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/testutil"
 )
 
@@ -147,11 +149,120 @@ func TestBuckets(t *testing.T) {
 	src := accAcc.Bucket(org2)
 	accBAcc, _ := a.ResolveAccount(accB)
 	// B has no org2 bucket -> primary (org1).
-	if b, err := a.DestBucket(accBAcc, src, ""); err != nil || b.OrgUUID != org1 {
-		t.Fatalf("dest fallback = %+v %v", b, err)
+	if c, err := a.DestBucket(accBAcc, src, ""); err != nil || c.Bucket.OrgUUID != org1 || c.Reason != ReasonMostUsed {
+		t.Fatalf("dest fallback = %+v %v", c, err)
 	}
-	if b, err := a.DestBucket(empty, src, ""); err != nil || b.OrgUUID != org2 {
-		t.Fatalf("dest synthetic = %+v %v", b, err)
+	if c, err := a.DestBucket(empty, src, ""); err != nil || c.Bucket.OrgUUID != org2 || c.Reason != ReasonNewFolder {
+		t.Fatalf("dest synthetic = %+v %v", c, err)
+	}
+}
+
+// destFixture builds the incident: the destination account has an empty
+// leftover folder for the source's org (orgA) and a real one (orgB).
+func destFixture(t *testing.T, config string) (*App, *store.Account, *store.Bucket) {
+	t.Helper()
+	const (
+		src = "34776b37-0000-4000-8000-000000000001"
+		dst = "e332681c-0000-4000-8000-000000000002"
+		oA  = "3b5b6d17-0000-4000-8000-00000000000a"
+		oB  = "96388611-0000-4000-8000-00000000000b"
+	)
+	fx := testutil.NewFixtureStore(t)
+	fx.AddEntry(src, oA, testutil.Entry{SessionID: "local_aaaa0001-0000-4000-8000-000000000001", CLISessionID: "c1", Title: "S", Cwd: "/s", LastActivityAt: ms(1)})
+	fx.AddEntry(dst, oB, testutil.Entry{SessionID: "local_aaaa0002-0000-4000-8000-000000000002", CLISessionID: "c2", Title: "D", Cwd: "/d", LastActivityAt: ms(5)})
+	fx.WriteFile(filepath.Join(fx.AddBucket(dst, oA), "scheduled-tasks.json"), []byte("{}"))
+	if config != "" {
+		fx.WriteFile(filepath.Join(fx.UserData, "config.json"), []byte(strings.NewReplacer("DST", dst, "ORGB", oB).Replace(config)))
+	}
+	a, err := Load(LoadOptions{UserData: fx.UserData, ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a, a.Store.Account(dst), a.Store.Account(src).Bucket(oA)
+}
+
+func TestDestBucketOrder(t *testing.T) {
+	const oA, oB = "3b5b6d17-0000-4000-8000-00000000000a", "96388611-0000-4000-8000-00000000000b"
+	tests := []struct {
+		name       string
+		config     string
+		orgFlag    string
+		wantOrg    string
+		wantReason string
+		wantWarn   bool
+	}{
+		{name: "active org from lastActiveOrgUuid beats empty same-org folder",
+			config: `{"lastKnownAccountUuid":"DST","lastActiveOrgUuid":"ORGB"}`, wantOrg: oB, wantReason: ReasonActiveOrg},
+		{name: "active org from dispatchOffAccounts",
+			config: `{"dispatchOffAccounts":["ORGB:DST"]}`, wantOrg: oB, wantReason: ReasonActiveOrg},
+		{name: "no config, empty same-org folder falls to the primary folder",
+			wantOrg: oB, wantReason: ReasonMostUsed},
+		{name: "explicit --org to the wrong folder warns",
+			config: `{"lastKnownAccountUuid":"DST","lastActiveOrgUuid":"ORGB"}`, orgFlag: oA, wantOrg: oA, wantReason: ReasonOrgFlag, wantWarn: true},
+		{name: "explicit --org to the active folder does not warn",
+			config: `{"lastKnownAccountUuid":"DST","lastActiveOrgUuid":"ORGB"}`, orgFlag: oB, wantOrg: oB, wantReason: ReasonOrgFlag},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, dst, src := destFixture(t, tc.config)
+			c, err := a.DestBucket(dst, src, tc.orgFlag)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Bucket.OrgUUID != tc.wantOrg || c.Reason != tc.wantReason {
+				t.Fatalf("got %s (%s), want %s (%s)", c.Bucket.OrgUUID, c.Reason, tc.wantOrg, tc.wantReason)
+			}
+			if (c.Warning != "") != tc.wantWarn {
+				t.Fatalf("warning = %q, want warning=%v", c.Warning, tc.wantWarn)
+			}
+		})
+	}
+}
+
+func TestDestBucketSameOrgWhenItHoldsChatsAndActiveUnknown(t *testing.T) {
+	a, dst, src := destFixture(t, "")
+	// Give the leftover folder a chat: it is now a real same-org folder.
+	fx := dst.Bucket(src.OrgUUID)
+	if err := os.WriteFile(filepath.Join(fx.Path, "local_x.json"), []byte(`{"sessionId":"local_x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a2, err := Load(LoadOptions{UserData: a.Store.UserData, ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := a2.DestBucket(a2.Store.Account(dst.UUID), src, "")
+	if err != nil || c.Bucket.OrgUUID != src.OrgUUID || c.Reason != ReasonSameOrg {
+		t.Fatalf("got %+v %v", c, err)
+	}
+}
+
+func TestDestBucketCreatesMissingActiveFolder(t *testing.T) {
+	a, dst, src := destFixture(t, `{"lastKnownAccountUuid":"DST","lastActiveOrgUuid":"55555555-0000-4000-8000-000000000005"}`)
+	c, err := a.DestBucket(dst, src, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dst.Path, "55555555-0000-4000-8000-000000000005")
+	if c.Bucket.Path != want || c.Reason != ReasonActiveOrg || c.Warning != "" {
+		t.Fatalf("got %+v", c)
+	}
+}
+
+func TestDestBucketRejectsBadOrgFlag(t *testing.T) {
+	a, dst, src := destFixture(t, "")
+	if _, err := a.DestBucket(dst, src, "nope"); err == nil {
+		t.Fatal("want error for a non-UUID --org")
+	}
+}
+
+func TestPrimaryBucketIgnoresEmptyFolders(t *testing.T) {
+	a, dst, _ := destFixture(t, "")
+	// The empty folder must not win even though it is listed.
+	if len(dst.Buckets) != 2 {
+		t.Fatalf("fixture should have 2 folders, has %d", len(dst.Buckets))
+	}
+	if b := a.PrimaryBucket(dst); b == nil || b.IsEmpty() {
+		t.Fatalf("primary = %+v", b)
 	}
 }
 

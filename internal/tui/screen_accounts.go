@@ -53,7 +53,7 @@ func (s *accountsScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return s, goTo(newLabelScreen(s.sh, a, func() screen { return newAccountsScreen(s.sh, cur) }))
 	case "enter":
 		a := accs[s.cursor]
-		if a.TotalEntries() == 0 || primaryBucket(a) == nil {
+		if a.TotalEntries() == 0 || a.PrimaryBucket() == nil {
 			s.notice = "This account has no chats, so there is nothing to copy from it."
 			return s, nil
 		}
@@ -61,7 +61,7 @@ func (s *accountsScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		if sh.sourceAcc != a {
 			sh.resetFlow()
 		}
-		sh.sourceAcc, sh.source = a, primaryBucket(a)
+		sh.sourceAcc, sh.source = a, a.PrimaryBucket()
 		next := func() screen { return newDirectionScreen(sh) }
 		if sh.res.Label(a.UUID).Source != "user" && !sh.prompted[a.UUID] {
 			sh.prompted[a.UUID] = true

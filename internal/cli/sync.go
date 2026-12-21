@@ -65,11 +65,17 @@ type resultJSON struct {
 }
 
 type syncJSON struct {
-	From   string      `json:"from"`
-	To     string      `json:"to"`
-	DryRun bool        `json:"dryRun"`
-	Plan   planJSON    `json:"plan"`
-	Result *resultJSON `json:"result"`
+	From   string `json:"from"`
+	To     string `json:"to"`
+	DryRun bool   `json:"dryRun"`
+	// DestinationOrg is the organisation folder written to, DestinationReason
+	// says why it was chosen, and DestinationWarning is set when it is not the
+	// organisation Claude Desktop shows for the destination account.
+	DestinationOrg     string      `json:"destinationOrg"`
+	DestinationReason  string      `json:"destinationReason"`
+	DestinationWarning string      `json:"destinationWarning,omitempty"`
+	Plan               planJSON    `json:"plan"`
+	Result             *resultJSON `json:"result"`
 }
 
 func newSyncCmd(e *env) *cobra.Command {
@@ -92,7 +98,7 @@ destination is newer. Every file that would change is backed up first; use
 	f := cmd.Flags()
 	f.StringVar(&fl.from, "from", "", "source account: number, UUID (prefix) or label")
 	f.StringVar(&fl.to, "to", "", "destination account: number, UUID (prefix) or label")
-	f.StringVar(&fl.org, "org", "", "destination organisation UUID (default: same org as the source, else the destination's main one)")
+	f.StringVar(&fl.org, "org", "", "destination organisation UUID (default: the organisation Claude Desktop shows for the destination account)")
 	f.StringVar(&fl.fromOrg, "from-org", "", "source organisation UUID (default: the source account's most active one)")
 	f.BoolVar(&fl.all, "all", false, "select every chat")
 	f.StringArrayVar(&fl.projects, "project", nil, "select chats of this project (repeatable); name or end of the folder path")
@@ -143,12 +149,13 @@ func runSync(e *env, fl *syncFlags) error {
 	if err != nil {
 		return err
 	}
-	dstB, err := a.DestBucket(dstAcc, srcB, fl.org)
+	dest, err := a.DestBucket(dstAcc, srcB, fl.org)
 	if err != nil {
 		return err
 	}
+	dstB := dest.Bucket
 	if srcB.Path == dstB.Path {
-		return app.NewHintError("Pick two different accounts, or use --org to choose another organisation.", "The source and destination are the same folder.")
+		return app.NewHintError("Pick two different accounts, or use --from-org / --org to choose two different organisation folders.", "The source and destination are the same folder.")
 	}
 	selected, err := app.Select(srcB, filter, e.now())
 	if err != nil {
@@ -171,12 +178,12 @@ func runSync(e *env, fl *syncFlags) error {
 		return &app.HintError{Msg: "JSON output cannot ask for confirmation.", Hint: "Add --yes to apply, or --dry-run to only print the plan."}
 	}
 	if !e.json {
-		printReview(e, a, p, srcAcc, dstAcc, fl)
+		printReview(e, a, p, srcAcc, dstAcc, dest, fl)
 	}
 
 	if len(changes) == 0 {
 		if e.json {
-			if err := printJSON(e.out, syncJSON{From: fromName, To: toName, DryRun: fl.dryRun, Plan: toPlanJSON(p)}); err != nil {
+			if err := printJSON(e.out, newSyncJSON(fromName, toName, fl.dryRun, dest, p, nil)); err != nil {
 				return err
 			}
 		} else {
@@ -186,7 +193,7 @@ func runSync(e *env, fl *syncFlags) error {
 	}
 	if fl.dryRun {
 		if e.json {
-			return printJSON(e.out, syncJSON{From: fromName, To: toName, DryRun: true, Plan: toPlanJSON(p)})
+			return printJSON(e.out, newSyncJSON(fromName, toName, true, dest, p, nil))
 		}
 		fmt.Fprintf(e.out, "\nDry run: nothing was written. Backups would go to %s\n", backupRoot)
 		return nil
@@ -226,7 +233,7 @@ func runSync(e *env, fl *syncFlags) error {
 		return &app.HintError{Msg: "The run could not start: " + runErr.Error() + ".", Hint: "Nothing was written."}
 	}
 	if e.json {
-		out := syncJSON{From: fromName, To: toName, Plan: toPlanJSON(p), Result: toResultJSON(res)}
+		out := newSyncJSON(fromName, toName, false, dest, p, toResultJSON(res))
 		if err := printJSON(e.out, out); err != nil {
 			return err
 		}
@@ -285,14 +292,19 @@ func opTitle(en *store.Entry) string {
 }
 
 // printReview prints the plan: header, per-chat lines, notes and the summary.
-func printReview(e *env, a *app.App, p *plan.Plan, src, dst *store.Account, fl *syncFlags) {
+func printReview(e *env, a *app.App, p *plan.Plan, src, dst *store.Account, dest app.DestChoice, fl *syncFlags) {
 	u := e.ui()
 	fmt.Fprintf(e.out, "%s %s -> %s", u.paint(styleBold, "Plan:"),
 		accountName(a, src)+"/"+short8(p.SourceBucket.OrgUUID), accountName(a, dst)+"/"+short8(p.DestBucket.OrgUUID))
 	if !fileExists(p.DestBucket.Path) {
 		fmt.Fprint(e.out, " (new folder)")
 	}
-	fmt.Fprintf(e.out, "  [mode %s, on conflict %s]\n\n", p.Options.Mode, p.Options.OnConflict)
+	fmt.Fprintf(e.out, "  [mode %s, on conflict %s]\n", p.Options.Mode, p.Options.OnConflict)
+	fmt.Fprintf(e.out, "Destination: %s/%s%s (%s)\n", accountName(a, dst), short8(p.DestBucket.OrgUUID), u.ellipsis(), dest.Reason)
+	if fl.org == "" {
+		fmt.Fprintf(e.out, "%s\n", u.paint(styleDim, "Pass --org <uuid> to choose a different organisation folder."))
+	}
+	fmt.Fprintln(e.out)
 
 	hide := e.quiet && (fl.yes || fl.dryRun)
 	if !hide {
@@ -308,6 +320,9 @@ func printReview(e *env, a *app.App, p *plan.Plan, src, dst *store.Account, fl *
 		}
 		fmt.Fprintln(e.out)
 	}
+	if dest.Warning != "" {
+		fmt.Fprintf(e.out, "%s %s\n", u.glyph(glyphWarn), u.paint(styleBold, u.paint(styleYellow, dest.Warning)))
+	}
 	if p.SourceBucket.OrgUUID != p.DestBucket.OrgUUID {
 		fmt.Fprintf(e.out, "%s Source and destination are different organisations; org-scoped connectors may not match.\n", u.glyph(glyphWarn))
 	}
@@ -317,6 +332,15 @@ func printReview(e *env, a *app.App, p *plan.Plan, src, dst *store.Account, fl *
 	fmt.Fprintln(e.out, p.Summary())
 	if len(p.Changes()) == 0 && p.Orphans > 0 && !p.Options.IncludeOrphans {
 		fmt.Fprintln(e.out, "Use --include-orphans to copy chats whose transcript is missing.")
+	}
+}
+
+// newSyncJSON assembles the --json document.
+func newSyncJSON(from, to string, dryRun bool, dest app.DestChoice, p *plan.Plan, res *resultJSON) syncJSON {
+	return syncJSON{
+		From: from, To: to, DryRun: dryRun,
+		DestinationOrg: dest.Bucket.OrgUUID, DestinationReason: dest.Reason, DestinationWarning: dest.Warning,
+		Plan: toPlanJSON(p), Result: res,
 	}
 }
 

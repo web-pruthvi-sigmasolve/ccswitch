@@ -73,7 +73,7 @@ func (s *doneScreen) View() string {
 		}
 		b.WriteString(st.dim.Render("Undo with: ccswitch undo") + "\n\n")
 	case r.Applied > 0:
-		b.WriteString(st.dim.Render("Nothing was overwritten, so no backup was needed.") + "\n\n")
+		b.WriteString(st.dim.Render("Nothing was written, so there is nothing to undo.") + "\n\n")
 	}
 	if r.Applied > 0 {
 		b.WriteString("Switch account in Claude Desktop (or restart it) to refresh the sidebar.\n\n")

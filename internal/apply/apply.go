@@ -1,6 +1,6 @@
 // Package apply executes a plan.Plan: it backs up every destination file it
-// is about to change, writes atomically, verifies the result and restores
-// the backup when verification fails.
+// is about to change, records every file it adds, writes atomically, verifies
+// the result and restores the backup when verification fails.
 package apply
 
 import (
@@ -46,7 +46,7 @@ type Event struct {
 // Result summarises a run.
 type Result struct {
 	Applied, Failed, Skipped int
-	// BackupSet is nil in dry runs and when nothing was overwritten.
+	// BackupSet is nil in dry runs and when nothing was written.
 	BackupSet *backup.Set
 	Events    []Event
 }
@@ -182,19 +182,20 @@ func runOp(p *plan.Plan, op plan.Op, opts *Options, set **backup.Set) (status st
 		mode = op.Source.Mode.Perm()
 	}
 
-	// Back up first.
+	// Every write is recorded: overwrites are backed up first, additions are
+	// recorded after verification. Either way the set must exist now.
+	if *set == nil {
+		if opts.BackupRoot == "" {
+			return status, false, errors.New("no backup folder configured; refusing to write without recording the change")
+		}
+		s, berr := backup.Begin(opts.BackupRoot, opts.Note)
+		if berr != nil {
+			return status, false, fmt.Errorf("cannot create backup: %w", berr)
+		}
+		*set = s
+	}
 	backedUp := false
 	if op.Dest != nil {
-		if *set == nil {
-			if opts.BackupRoot == "" {
-				return status, false, errors.New("no backup folder configured; refusing to overwrite without a backup")
-			}
-			s, berr := backup.Begin(opts.BackupRoot, opts.Note)
-			if berr != nil {
-				return status, false, fmt.Errorf("cannot create backup: %w", berr)
-			}
-			*set = s
-		}
 		if err := (*set).Add(destPath, oldData, p.DestBucket.AccountUUID, p.DestBucket.OrgUUID, op.Source.SessionID); err != nil {
 			return status, false, fmt.Errorf("cannot back up destination file: %w", err)
 		}
@@ -218,6 +219,12 @@ func runOp(p *plan.Plan, op plan.Op, opts *Options, set **backup.Set) (status st
 		}
 		_ = os.Remove(destPath)
 		return status, false, fmt.Errorf("verification failed; new file removed: %w", verr)
+	}
+	if op.Action == plan.Add {
+		if rerr := (*set).RecordAdded(destPath, data, p.DestBucket.AccountUUID, p.DestBucket.OrgUUID, op.Source.SessionID); rerr != nil {
+			_ = os.Remove(destPath)
+			return status, false, fmt.Errorf("cannot record the added file; new file removed: %w", rerr)
+		}
 	}
 	return status, false, nil
 }

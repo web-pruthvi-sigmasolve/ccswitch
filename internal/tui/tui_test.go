@@ -8,6 +8,9 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/app"
+	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/store"
 )
 
 func TestAccountsScreenListsAccountsAndMarksCurrent(t *testing.T) {
@@ -71,20 +74,96 @@ func TestDirectionExcludesSourceAndWarnsAcrossOrgs(t *testing.T) {
 
 func TestDestinationBucketChoice(t *testing.T) {
 	f := newFixture(t)
-	st := f.discover(t)
-	b := destBucketFor(st.Account(accB), orgX)
-	if b.OrgUUID != orgX || len(b.Entries) != 2 {
-		t.Errorf("same-org bucket expected, got %+v", b)
+	m := f.model(t)
+	m.sh.source = m.sh.store.Account(accA).Bucket(orgX)
+	got, err := m.sh.destFor(m.sh.store.Account(accB))
+	if err != nil || got.Bucket.OrgUUID != orgX || len(got.Bucket.Entries) != 2 || got.Reason != "same org as the source" {
+		t.Errorf("same-org bucket expected, got %+v %v", got, err)
 	}
-	if got := destBucketFor(st.Account(accC), orgX); got.OrgUUID != orgY {
-		t.Errorf("most active bucket expected, got %s", got.OrgUUID)
+	got, err = m.sh.destFor(m.sh.store.Account(accC))
+	if err != nil || got.Bucket.OrgUUID != orgY || got.Reason != "most active folder" {
+		t.Errorf("most active bucket expected, got %+v %v", got, err)
 	}
-	empty := st.Account(accB)
-	cp := *empty
-	cp.Buckets = nil
-	nb := destBucketFor(&cp, orgX)
-	if nb.OrgUUID != orgX || nb.Path != filepath.Join(cp.Path, orgX) || nb.AccountUUID != accB {
-		t.Errorf("new bucket expected, got %+v", nb)
+	empty := *m.sh.store.Account(accB)
+	empty.Buckets = nil
+	got, err = m.sh.destFor(&empty)
+	if err != nil || got.Bucket.OrgUUID != orgX || got.Bucket.Path != filepath.Join(empty.Path, orgX) || got.Bucket.AccountUUID != accB {
+		t.Errorf("new bucket expected, got %+v %v", got, err)
+	}
+}
+
+// TestDirectionTargetsActiveOrg is the incident: an empty leftover folder for the
+// source's org must not win over the organisation the app shows.
+func TestDirectionTargetsActiveOrg(t *testing.T) {
+	f := newFixture(t)
+	f.AddBucket(accB, orgY) // empty leftover for the source's org
+	f.WriteFile(filepath.Join(f.UserData, "claude-code-sessions", accB, orgY, "scheduled-tasks.json"), []byte("[]"))
+	f.WriteFile(f.UserData+"/config.json", []byte(`{"lastKnownAccountUuid":"`+accB+`","lastActiveOrgUuid":"`+orgX+`"}`))
+	m := press(t, chooseAccount(t, f.model(t), accC), "esc") // skip the label prompt
+	d, ok := m.cur.(*directionScreen)
+	if !ok {
+		t.Fatalf("got %T", m.cur)
+	}
+	for i, a := range d.cands {
+		if a.UUID == accB {
+			d.cursor = i
+		}
+	}
+	v := m.View()
+	for _, want := range []string{"Destination organisation 11111111", "active org of the destination account"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("direction view lacks %q:\n%s", want, v)
+		}
+	}
+	m = press(t, m, "enter")
+	if m.sh.dest == nil || m.sh.dest.OrgUUID != orgX {
+		t.Fatalf("destination = %+v, want org %s", m.sh.dest, orgX)
+	}
+}
+
+func TestDirectionAndReviewShowDestinationWarning(t *testing.T) {
+	f := newFixture(t)
+	d := f.deps(t)
+	const warn = "Claude Desktop currently shows organisation 22222222… for this account; chats written to 11111111… will not appear in its sidebar until you switch organisation in the app."
+	d.DestBucket = func(dst *store.Account, src *store.Bucket) (app.DestChoice, error) {
+		c := app.DestChoice{Bucket: dst.PrimaryBucket(), Reason: "--org flag", ActiveOrg: orgY}
+		if dst.UUID == accB {
+			c.Bucket, c.Warning = dst.Bucket(orgX), warn
+		}
+		return c, nil
+	}
+	next, _ := New(d).Update(tea.WindowSizeMsg{Width: 100, Height: 50})
+	m := chooseAccount(t, next.(Model), accA)
+	dir := m.cur.(*directionScreen)
+	for i, a := range dir.cands {
+		if a.UUID == accB {
+			dir.cursor = i
+		}
+	}
+	if v := m.View(); !strings.Contains(v, "will not appear in its sidebar") {
+		t.Errorf("direction view lacks the warning:\n%s", v)
+	}
+	m = press(t, m, "enter", "a", "down", "enter")
+	if _, ok := m.cur.(*reviewScreen); !ok {
+		t.Fatalf("got %T", m.cur)
+	}
+	if v := m.View(); !strings.Contains(v, "will not appear in its sidebar") {
+		t.Errorf("review view lacks the warning:\n%s", v)
+	}
+}
+
+func TestReviewNoOverwriteLine(t *testing.T) {
+	m := toReview(t, newFixture(t).model(t))
+	if v := m.View(); !strings.Contains(v, "Backup") {
+		t.Errorf("merge plan should mention the backup:\n%s", v)
+	}
+	m = press(t, m, "m", "m") // merge -> overwrite -> add-only
+	v := m.View()
+	if !strings.Contains(v, "Nothing at the destination is overwritten") {
+		t.Errorf("add-only plan should say nothing is overwritten:\n%s", v)
+	}
+	if strings.Contains(v, "no backup is needed") {
+		t.Errorf("stale backup wording:\n%s", v)
 	}
 }
 

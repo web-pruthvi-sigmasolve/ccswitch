@@ -158,6 +158,7 @@ func Discover(opts Options) (*Store, error) {
 		return st, fmt.Errorf("reading session store %s: %w", st.Root, err)
 	}
 	st.Accounts = accounts
+	st.ActiveOrgs = ReadActiveOrgs(best)
 	return st, nil
 }
 

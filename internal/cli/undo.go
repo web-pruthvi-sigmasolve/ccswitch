@@ -28,10 +28,12 @@ func newUndoCmd(e *env) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "undo [--list | --set <id>]",
-		Short: "Restore the files saved by the last run (or a chosen one)",
-		Long: `Restore the files that ccswitch backed up before changing them. By default the
-newest backup set is used; --list shows all sets and --set picks one.
-Chats that a run newly added are not removed: ccswitch never deletes chats.`,
+		Short: "Take back the last run (or a chosen one)",
+		Long: `Restore the files that ccswitch backed up before changing them and remove the
+chats that the run added. By default the newest backup set is used; --list
+shows all sets and --set picks one.
+Files that the run added are removed only if they are unchanged since;
+anything Claude Desktop has touched is kept.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := e.load()
@@ -75,18 +77,33 @@ Chats that a run newly added are not removed: ccswitch never deletes chats.`,
 			if set.Note != "" {
 				fmt.Fprintf(e.out, " %s %s", u.sep(), set.Note)
 			}
-			fmt.Fprintf(e.out, "\nIt will restore %d file(s):\n", len(set.Files))
+			var nRestore, nRemove int
 			for _, f := range set.Files {
-				fmt.Fprintf(e.out, "  %s  %s/%s/%s\n", u.glyph(glyphMerge), short8(f.Account), short8(f.Org), filepath.Base(f.Original))
+				if f.IsAdded() {
+					nRemove++
+				} else {
+					nRestore++
+				}
+			}
+			fmt.Fprintf(e.out, "\nIt will restore %d file(s) and remove %d chat(s) that the run added:\n", nRestore, nRemove)
+			for _, f := range set.Files {
+				name := short8(f.Account) + "/" + short8(f.Org) + "/" + filepath.Base(f.Original)
+				if f.IsAdded() {
+					fmt.Fprintf(e.out, "  - remove (added by that run)  %s\n", name)
+				} else {
+					fmt.Fprintf(e.out, "  %s restore  %s\n", u.glyph(glyphMerge), name)
+				}
 			}
 			if dryRun {
-				if _, err := backup.Restore(set, true); err != nil {
+				res, err := backup.Restore(set, true)
+				if err != nil {
 					return &app.HintError{Msg: err.Error() + ".", Hint: "Try an older set with --set."}
 				}
+				printKept(e, res)
 				fmt.Fprintln(e.out, "\nDry run: nothing was written.")
 				return nil
 			}
-			ok, err := e.confirm("\nRestore these files? Newer changes in them will be replaced.", yes)
+			ok, err := e.confirm("\nRestore the files and remove the added chats? Newer changes in restored files will be replaced.", yes)
 			if err != nil {
 				return err
 			}
@@ -99,15 +116,16 @@ Chats that a run newly added are not removed: ccswitch never deletes chats.`,
 				return err
 			}
 			defer release()
-			restored, err := backup.Restore(set, false)
+			res, err := backup.Restore(set, false)
 			if err != nil {
 				return &exitError{code: exitPartial, err: &app.HintError{
-					Msg:  fmt.Sprintf("Restored %d of %d file(s): %s.", len(restored), len(set.Files), err.Error()),
+					Msg:  fmt.Sprintf("Restored %d and removed %d file(s) before stopping: %s.", len(res.Restored), len(res.Removed), err.Error()),
 					Hint: "Close Claude Desktop if it holds the files, then run `ccswitch undo --set " + set.ID + "` again.",
 				}}
 			}
-			fmt.Fprintf(e.out, "\nRestored %d file(s).\n", len(restored))
-			e.infof("Chats that were newly added by that run stay in place (ccswitch never deletes chats).")
+			fmt.Fprintf(e.out, "\nRestored %d file(s). Removed %d added chat(s).\n", len(res.Restored), len(res.Removed))
+			printKept(e, res)
+			e.infof("Files that the run added are removed only if they are unchanged since; anything Claude Desktop has touched is kept.")
 			e.infof("Switch account or restart Claude Desktop to see the changes.")
 			return nil
 		},
@@ -140,4 +158,18 @@ func pickSet(sets []backup.Set, id string) (*backup.Set, error) {
 		return found[0], nil
 	}
 	return nil, app.NewHintError("Use a longer prefix.", "The backup id %q matches %d sets.", id, len(found))
+}
+
+// printKept reports added files that undo leaves in place and files that are
+// already gone.
+func printKept(e *env, res backup.RestoreResult) {
+	if n := len(res.KeptChanged); n > 0 {
+		fmt.Fprintf(e.out, "Kept %d added chat(s) because they changed since the run (Claude Desktop has used them):\n", n)
+		for _, p := range res.KeptChanged {
+			fmt.Fprintf(e.out, "  %s\n", filepath.Base(p))
+		}
+	}
+	if n := len(res.Missing); n > 0 {
+		fmt.Fprintf(e.out, "%d added chat(s) were already gone.\n", n)
+	}
 }

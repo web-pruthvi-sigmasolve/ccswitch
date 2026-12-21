@@ -1,5 +1,5 @@
-// Package backup stores copies of every file ccswitch is about to overwrite
-// and can restore them.
+// Package backup stores copies of every file ccswitch is about to overwrite,
+// records the files it newly added, and can undo both.
 package backup
 
 import (
@@ -23,18 +23,36 @@ const IDLayout = "20060102T150405.000Z"
 
 const manifestName = "manifest.json"
 
-// FileRecord describes one backed-up file.
+// Values of FileRecord.Kind.
+const (
+	// KindReplaced marks a file that existed before the run; Backup holds
+	// its previous content.
+	KindReplaced = "replaced"
+	// KindAdded marks a file the run created; there is no backup copy.
+	KindAdded = "added"
+)
+
+// FileRecord describes one file touched by a run.
 type FileRecord struct {
+	// Kind is KindReplaced or KindAdded. An empty value in an old manifest
+	// means KindReplaced.
+	Kind string `json:"kind"`
 	// Original is the absolute path the file was copied from.
 	Original string `json:"original"`
-	// Backup is the copy's path relative to the set directory.
+	// Backup is the copy's path relative to the set directory. It is empty
+	// for added files.
 	Backup    string `json:"backup"`
 	SessionID string `json:"sessionId"`
 	Account   string `json:"account"`
 	Org       string `json:"org"`
-	Size      int64  `json:"size"`
-	Sha256    string `json:"sha256"`
+	// Size and Sha256 describe the backup copy (replaced) or the content
+	// that was written (added).
+	Size   int64  `json:"size"`
+	Sha256 string `json:"sha256"`
 }
+
+// IsAdded reports whether the record is for a file the run created.
+func (r FileRecord) IsAdded() bool { return r.Kind == KindAdded }
 
 // Set is one backup run.
 type Set struct {
@@ -96,7 +114,25 @@ func (s *Set) Add(originalPath string, data []byte, account, org, sessionID stri
 	}
 	sum := sha256.Sum256(data)
 	s.Files = append(s.Files, FileRecord{
-		Original: originalPath, Backup: rel, SessionID: sessionID,
+		Kind: KindReplaced, Original: originalPath, Backup: rel, SessionID: sessionID,
+		Account: account, Org: org, Size: int64(len(data)),
+		Sha256: hex.EncodeToString(sum[:]),
+	})
+	return nil
+}
+
+// RecordAdded records that the run created originalPath with content data.
+// No copy is stored; Restore removes the file again only while its content
+// still matches data.
+func (s *Set) RecordAdded(originalPath string, data []byte, account, org, sessionID string) error {
+	for _, f := range s.Files {
+		if f.Original == originalPath {
+			return fmt.Errorf("backup: %s already recorded in this set", filepath.Base(originalPath))
+		}
+	}
+	sum := sha256.Sum256(data)
+	s.Files = append(s.Files, FileRecord{
+		Kind: KindAdded, Original: originalPath, SessionID: sessionID,
 		Account: account, Org: org, Size: int64(len(data)),
 		Sha256: hex.EncodeToString(sum[:]),
 	})
@@ -170,23 +206,43 @@ func Latest(root string) (*Set, error) {
 	return &sets[0], nil
 }
 
-// Restore copies every backed-up file over its original. All backups are
-// verified against their recorded sha256 before anything is written. With
-// dryRun nothing is written. It returns the restored original paths.
-func Restore(set *Set, dryRun bool) (restored []string, err error) {
+// RestoreResult lists the original paths by outcome.
+type RestoreResult struct {
+	// Restored files were written back from their backup copy.
+	Restored []string
+	// Removed files were added by the run and unchanged since.
+	Removed []string
+	// KeptChanged files were added by the run but differ from what was
+	// written (Claude Desktop has used them), so they were left alone.
+	KeptChanged []string
+	// Missing files were added by the run but no longer exist.
+	Missing []string
+}
+
+// Restore undoes the set. Replaced files are copied back over their
+// originals; all backup copies are verified against their recorded sha256
+// before anything is written. Added files are removed only when they still
+// match the recorded sha256; changed ones are kept and missing ones are
+// reported. With dryRun nothing is written or removed and the result lists
+// what would happen.
+func Restore(set *Set, dryRun bool) (RestoreResult, error) {
 	type item struct {
 		rec  FileRecord
 		data []byte
 	}
+	var res RestoreResult
 	var items []item
 	for _, rec := range set.Files {
+		if rec.IsAdded() {
+			continue
+		}
 		data, err := os.ReadFile(filepath.Join(set.Dir, rec.Backup))
 		if err != nil {
-			return nil, fmt.Errorf("read backup of %s: %w", filepath.Base(rec.Original), err)
+			return res, fmt.Errorf("read backup of %s: %w", filepath.Base(rec.Original), err)
 		}
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != rec.Sha256 {
-			return nil, fmt.Errorf("backup of %s is corrupted (checksum mismatch); nothing was restored", filepath.Base(rec.Original))
+			return res, fmt.Errorf("backup of %s is corrupted (checksum mismatch); nothing was restored", filepath.Base(rec.Original))
 		}
 		items = append(items, item{rec, data})
 	}
@@ -197,12 +253,36 @@ func Restore(set *Set, dryRun bool) (restored []string, err error) {
 				mode = st.Mode().Perm()
 			}
 			if err := fsx.WriteAtomic(it.rec.Original, it.data, mode); err != nil {
-				return restored, fmt.Errorf("restore %s: %w", filepath.Base(it.rec.Original), err)
+				return res, fmt.Errorf("restore %s: %w", filepath.Base(it.rec.Original), err)
 			}
 		}
-		restored = append(restored, it.rec.Original)
+		res.Restored = append(res.Restored, it.rec.Original)
 	}
-	return restored, nil
+	for _, rec := range set.Files {
+		if !rec.IsAdded() {
+			continue
+		}
+		data, err := os.ReadFile(rec.Original)
+		if errors.Is(err, fs.ErrNotExist) {
+			res.Missing = append(res.Missing, rec.Original)
+			continue
+		}
+		if err != nil {
+			return res, fmt.Errorf("read %s: %w", filepath.Base(rec.Original), err)
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != rec.Sha256 {
+			res.KeptChanged = append(res.KeptChanged, rec.Original)
+			continue
+		}
+		if !dryRun {
+			if err := os.Remove(rec.Original); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return res, fmt.Errorf("remove %s: %w", filepath.Base(rec.Original), err)
+			}
+		}
+		res.Removed = append(res.Removed, rec.Original)
+	}
+	return res, nil
 }
 
 // Prune deletes all but the newest keep committed sets and returns the

@@ -16,6 +16,7 @@ type directionScreen struct {
 	cands  []*store.Account
 	cursor int
 	fps    map[string]identity.Fingerprint
+	notice string // why enter did nothing
 }
 
 func newDirectionScreen(sh *shared) *directionScreen {
@@ -36,6 +37,7 @@ func (s *directionScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return s, nil
 	}
 	sh := s.sh
+	s.notice = ""
 	switch k.String() {
 	case "up", "k":
 		s.cursor = max(s.cursor-1, 0)
@@ -50,13 +52,18 @@ func (s *directionScreen) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return s, nil
 		}
 		acc := s.cands[s.cursor]
-		dst := destBucketFor(acc, sh.source.OrgUUID)
+		choice, err := sh.destFor(acc)
+		if err != nil {
+			s.notice = "Cannot choose a destination folder: " + err.Error()
+			return s, nil
+		}
+		dst := choice.Bucket
 		if sh.dest == nil || sh.dest.Key() != dst.Key() {
 			sh.selected = map[string]bool{}
 			sh.overrides = map[string]plan.Action{}
 			sh.optsGen++
 		}
-		sh.destAcc, sh.dest = acc, dst
+		sh.destAcc, sh.dest, sh.destChoice = acc, dst, choice
 		return s, goTo(newPickScreen(sh))
 	}
 	return s, nil
@@ -71,13 +78,30 @@ func (s *directionScreen) sourceIndex() int {
 	return 0
 }
 
-// orgWarning is the cross-org note for sending chats to acc, or "".
-func (s *directionScreen) orgWarning(acc *store.Account) string {
-	dst := destBucketFor(acc, s.sh.source.OrgUUID)
-	if dst.OrgUUID == s.sh.source.OrgUUID {
-		return ""
+// orgNotes returns the destination line for acc ("Destination organisation
+// 96388611… (reason)") and the warnings that apply to it: a destination that is
+// not the organisation Claude Desktop shows, and a cross-organisation copy.
+func (s *directionScreen) orgNotes(acc *store.Account) (line string, warnings []string) {
+	choice, err := s.sh.destFor(acc)
+	if err != nil {
+		return "", nil
 	}
-	return "Different organization: connectors and settings tied to the organization may not match."
+	line = "Destination organisation " + shortOrg(choice.Bucket.OrgUUID) + s.sh.st.g.ellipsis + " (" + choice.Reason + ")"
+	if choice.Warning != "" {
+		warnings = append(warnings, choice.Warning)
+	}
+	if choice.Bucket.OrgUUID != s.sh.source.OrgUUID {
+		warnings = append(warnings, "Different organization: connectors and settings tied to the organization may not match.")
+	}
+	return line, warnings
+}
+
+// shortOrg is the first 8 characters of an organisation UUID.
+func shortOrg(u string) string {
+	if len(u) > 8 {
+		return u[:8]
+	}
+	return u
 }
 
 func (s *directionScreen) View() string {
@@ -95,9 +119,16 @@ func (s *directionScreen) View() string {
 		b.WriteString(sh.accountRow(a, s.fps[a.UUID], i == s.cursor, false) + "\n")
 	}
 	if len(s.cands) > 0 {
-		if w := s.orgWarning(s.cands[s.cursor]); w != "" {
-			b.WriteString(st.warn.Render(st.g.conflict+" "+st.fit(w, sh.width-4)) + "\n")
+		line, warnings := s.orgNotes(s.cands[s.cursor])
+		if line != "" {
+			b.WriteString(st.dim.Render(st.fit(line, sh.width-2)) + "\n")
 		}
+		for _, w := range warnings {
+			b.WriteString(st.warn.Render(st.wrap(st.g.conflict+" "+w, sh.width-2)) + "\n")
+		}
+	}
+	if s.notice != "" {
+		b.WriteString(st.bad.Render(st.wrap(s.notice, sh.width-2)) + "\n")
 	}
 	return b.String()
 }

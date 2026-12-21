@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `ccswitch undo` now also removes chats that the undone run added, when they are unchanged since. Every run that writes anything now creates a backup set.
+
+### Fixed
+
+- `sync` (and the TUI) could write chats into an organisation folder Claude Desktop does not read: an empty leftover folder whose organisation matched the source's was picked instead of the one the app shows, and nothing warned. The destination is now the organisation Claude Desktop currently shows for the destination account (read from its `config.json` and `plugin-list` folders), then a same-organisation folder only if it holds chats, then the most active non-empty folder. `sync` prints the chosen folder and why, warns when `--org` points elsewhere, and accepts `--from X --to X` with different organisations to move chats between two folders of one account. `list` marks the active organisation and `doctor` shows where it was read from.
+
 ## [0.2.1] - 2026-10-13
 
 ### Fixed

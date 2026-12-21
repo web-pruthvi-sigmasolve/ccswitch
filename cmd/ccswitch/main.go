@@ -11,6 +11,7 @@ import (
 
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/app"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/cli"
+	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/store"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/tui"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/update"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/version"
@@ -73,6 +74,9 @@ func runTUI(f tuiFlags) int {
 	deps := tui.Deps{
 		Store: a.Store, Config: a.Config, ConfigDir: a.ConfigDir, Resolver: a.Resolver,
 		Version: version.String(), ASCII: f.ascii, NoColor: f.noColor, Lock: a.Lock,
+		DestBucket: func(dst *store.Account, src *store.Bucket) (app.DestChoice, error) {
+			return a.DestBucket(dst, src, "")
+		},
 	}
 	if !f.noUpdateCheck && !update.Disabled(a.Config, version.Version, os.Getenv) {
 		c := update.New(update.Options{ConfigDir: a.ConfigDir, Current: version.Version, Repo: "web-pruthvi-sigmasolve/ccswitch"})

@@ -5,7 +5,6 @@ package tui
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sort"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/app"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/apply"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/config"
 	"github.com/web-pruthvi-sigmasolve/ccswitch/internal/identity"
@@ -43,6 +43,10 @@ type Deps struct {
 	Now func() time.Time
 	// Update supplies "new version available" info; nil turns the feature off.
 	Update UpdateSource
+	// DestBucket chooses the destination bucket inside dst for chats coming
+	// from src (see app.App.DestBucket, called without an --org override). Nil
+	// means the default selection over Store.
+	DestBucket func(dst *store.Account, src *store.Bucket) (app.DestChoice, error)
 }
 
 // screen is one step of the flow. Screens move around by returning a command
@@ -74,6 +78,7 @@ type shared struct {
 
 	sourceAcc, destAcc *store.Account
 	source, dest       *store.Bucket
+	destChoice         app.DestChoice // how dest was chosen, with its warning
 	selected           map[string]bool
 	overrides          map[string]plan.Action
 	opts               plan.Options
@@ -100,6 +105,7 @@ func (sh *shared) display(a *store.Account) string { return sh.st.text(sh.res.Di
 
 func (sh *shared) resetFlow() {
 	sh.sourceAcc, sh.destAcc, sh.source, sh.dest = nil, nil, nil, nil
+	sh.destChoice = app.DestChoice{}
 	sh.selected = map[string]bool{}
 	sh.overrides = map[string]plan.Action{}
 	sh.opts = plan.DefaultOptions()
@@ -108,29 +114,9 @@ func (sh *shared) resetFlow() {
 	sh.plan, sh.result, sh.applyErr = nil, nil, nil
 }
 
-// primaryBucket is the account's most active bucket (ties: most chats, then first).
-func primaryBucket(a *store.Account) *store.Bucket {
-	var best *store.Bucket
-	for _, b := range a.Buckets {
-		if best == nil || b.LastActivity() > best.LastActivity() ||
-			(b.LastActivity() == best.LastActivity() && len(b.Entries) > len(best.Entries)) {
-			best = b
-		}
-	}
-	return best
-}
-
-// destBucketFor picks the destination bucket inside acc for a source in srcOrg:
-// the same org when present, else the most active bucket, else a new bucket
-// that apply will create.
-func destBucketFor(acc *store.Account, srcOrg string) *store.Bucket {
-	if b := acc.Bucket(srcOrg); b != nil {
-		return b
-	}
-	if b := primaryBucket(acc); b != nil {
-		return b
-	}
-	return &store.Bucket{AccountUUID: acc.UUID, OrgUUID: srcOrg, Path: filepath.Join(acc.Path, srcOrg)}
+// destFor picks the destination bucket inside acc for the current source.
+func (sh *shared) destFor(acc *store.Account) (app.DestChoice, error) {
+	return sh.d.DestBucket(acc, sh.source)
 }
 
 // selectedEntries returns the selected source entries in the source's order.
@@ -180,6 +166,12 @@ func New(d Deps) Model {
 	}
 	if d.Resolver == nil {
 		d.Resolver = identity.New(d.Store, d.Config)
+	}
+	if d.DestBucket == nil {
+		a := &app.App{Store: d.Store}
+		d.DestBucket = func(dst *store.Account, src *store.Bucket) (app.DestChoice, error) {
+			return a.DestBucket(dst, src, "")
+		}
 	}
 	ascii := detectASCII(runtime.GOOS, os.Getenv, d.ASCII || d.Config.ASCII)
 	sh := &shared{

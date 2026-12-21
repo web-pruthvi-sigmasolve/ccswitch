@@ -31,6 +31,9 @@ type Store struct {
 	Accounts []*Account
 	// Candidates is the full discovery report (for `doctor`).
 	Candidates []Candidate
+	// ActiveOrgs maps an account UUID to the organisation UUID Claude Desktop
+	// currently shows for it (read from the app's config; may lack accounts).
+	ActiveOrgs map[string]string
 }
 
 // Candidate is one user-data location that discovery examined.

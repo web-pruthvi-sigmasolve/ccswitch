@@ -103,6 +103,7 @@ It never prints chat contents, emails or tokens. It works even without a store.`
 			for _, n := range badNames {
 				fmt.Fprintf(e.out, "  unreadable: %s\n", n)
 			}
+			printActiveOrgs(e.out, u, st)
 			if a.StoreErr != nil {
 				fmt.Fprintf(e.out, "\n%s No session store was found. Set CLAUDE_USER_DATA or pass --user-data <dir> to point at it.\n", u.glyph(glyphWarn))
 			}
@@ -112,6 +113,26 @@ It never prints chat contents, emails or tokens. It works even without a store.`
 			return nil
 		},
 	}
+}
+
+// printActiveOrgs prints, per account, the organisation Claude Desktop shows
+// and where that was read from (the app's config.json or its plugin-list
+// folder), or "unknown".
+func printActiveOrgs(w io.Writer, u *ui, st *store.Store) {
+	if len(st.Accounts) == 0 {
+		return
+	}
+	srcs := store.ReadActiveOrgSources(st.UserData)
+	fmt.Fprintf(w, "\n%s\n", u.paint(styleBold, "Active organisation per account"))
+	var rows [][2]string
+	for _, acc := range st.Accounts {
+		val := "unknown"
+		if a, ok := srcs[acc.UUID]; ok {
+			val = fmt.Sprintf("%s%s (%s)", short8(a.Org), u.ellipsis(), a.Source)
+		}
+		rows = append(rows, [2]string{"active org  " + short8(acc.UUID) + u.ellipsis() + " ->", val})
+	}
+	u.table(rows)
 }
 
 // missingFolderReason is the store.Candidate.Reason of a location that is not

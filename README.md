@@ -12,7 +12,7 @@ Claude Desktop shows Claude Code chats per account. Sign in to a different accou
 - You choose which chats to move.
 - It never overwrites blindly. Conflicts are detected and shown.
 - It backs up every file before writing. `ccswitch undo` restores it.
-- No telemetry. The only network use is an optional once-a-day version check against GitHub, which you can turn off. Nothing is ever deleted.
+- No telemetry. The only network use is an optional once-a-day version check against GitHub, which you can turn off. Your chats are never deleted (see Safety for the one narrow exception).
 
 ![ccswitch demo](docs/demo.gif)
 
@@ -135,7 +135,7 @@ Keys: `enter` next, `esc` back, `q` quit, `?` shows or hides the full key list, 
 | `ccswitch unarchive --account A` | Un-archive chats in one account. Choose with `--all`, `--id` or `--project`. Supports `--org`, `--dry-run` and `--yes`. |
 | `ccswitch label` | Show the names you have given. |
 | `ccswitch label <uuid\|n> "<name>"` | Give an account a readable name. `ccswitch label --clear <uuid\|n>` removes it. |
-| `ccswitch undo [--list \| --set <id>]` | Restore the last backup, list backups, or restore a chosen one. Supports `--dry-run` and `--yes`. |
+| `ccswitch undo [--list \| --set <id>]` | Undo the last run (restore changed files, remove chats it added), list backups, or undo a chosen one. Supports `--dry-run` and `--yes`. |
 | `ccswitch doctor` | Print store paths, candidates, versions and permissions. Use it in bug reports. |
 | `ccswitch update [--check] [--yes] [--version vX.Y.Z]` | Check for a newer release and install it. `--enable-check` and `--disable-check` turn the daily background check on or off. |
 | `ccswitch version` | Print the version, and the latest known version if a check has run. |
@@ -174,7 +174,7 @@ Options for every command:
 
 Exit codes: `0` ok, `1` user error, `2` nothing to do (or nothing matched, or you declined), `3` partial failure, `4` store not found.
 
-`ccswitch undo` puts back the files that were changed. Chats that a run newly added stay where they are, because ccswitch never deletes chats.
+`ccswitch undo` takes back a whole run. It puts back the files that were changed and removes the chats that the run added, but only the ones that are byte-for-byte unchanged since. A chat that Claude Desktop has touched since is kept, and undo tells you which.
 
 ### Examples
 
@@ -227,6 +227,8 @@ The transcripts are stored once and are not tied to an account:
 
 ccswitch reads the index files, checks that each transcript exists (it only checks that the file is there), and writes index entries into the destination account's folder. That is all it needs to do for the chat to show up.
 
+An account can have several organisation folders, but Claude Desktop shows only one of them at a time. ccswitch reads which one from the app's own config (`config.json` and its `plugin-list` folder; `ccswitch list` and `ccswitch doctor` show the result) and writes into that folder, creating it if needed. If the active organisation is unknown, it uses the destination's folder for the source's organisation when that folder holds chats, then the destination's most active folder. Empty leftover folders are ignored. Every `sync` prints the folder it chose and why. Use `--org <uuid>` to pick another one; if that is not the organisation the app shows, ccswitch warns you that the chats will not appear in its sidebar.
+
 The default user-data folders:
 
 | OS | Folder |
@@ -262,10 +264,10 @@ When you move a chat, ccswitch compares it with the same chat in the destination
 More guarantees:
 
 - **Backups.** Every file that would be overwritten is copied to the backup folder first, with a manifest. The last 20 backup sets are kept.
-- **Undo.** `ccswitch undo` restores the latest set. `--set` picks an older one.
+- **Undo.** `ccswitch undo` restores the latest set and removes chats that run added, if unchanged since. `--set` picks an older one. Every run that writes anything creates a backup set.
 - **Dry run.** `--dry-run` shows the plan and writes nothing. The Review screen in the TUI is a dry run too.
 - **Atomic writes.** Each file is written to a temp file and renamed. After writing, ccswitch re-reads the file. If it does not parse, the backup is restored.
-- **No deletes, ever.** ccswitch never deletes chats or transcripts. The only thing it removes is its own oldest backup sets, once there are more than 20.
+- **No deletes, ever.** ccswitch never deletes your chats or transcripts. The one exception is `ccswitch undo`, which removes sidebar entries that the undone run itself added, and only if they are byte-for-byte unchanged since. It also removes its own oldest backup sets, once there are more than 20.
 - **Account settings stay put.** Destination-owned fields such as connector settings and last-focused time are kept. Unknown fields are kept.
 - **No telemetry, and almost no network.** ccswitch reads and writes local files. The only network use is the optional once-a-day version check and the `ccswitch update` download, both from GitHub and described in [Updating](#updating). Downloads are verified against a SHA-256 checksum. ccswitch never starts or stops Claude Desktop.
 
@@ -283,6 +285,12 @@ $env:CLAUDE_USER_DATA = "D:\Apps\Claude"
 
 **Chats do not show up after sync.** Claude Desktop reads the index when you switch account or start. Switch to the destination account, or restart Claude Desktop. ccswitch never closes it for you.
 
+**Synced chats still do not appear.** The chats may have been written to an organisation folder the app does not read. Run `ccswitch list` and look at the `orgs:` line of the destination account: the folder marked `active` is the one Claude Desktop shows. Run the sync again; it now targets the active organisation by itself. To move chats that already landed in another folder of the same account, copy them across:
+
+```sh
+ccswitch sync --from <account> --from-org <wrong-org-uuid> --to <account> --org <active-org-uuid> --all
+```
+
 **Windows says a file is in use.** Claude Desktop may be holding it. ccswitch retries a few times, then marks that row as failed and goes on. Exit code is `3`. Close Claude Desktop and run the command again.
 
 **Flatpak or snap.** ccswitch looks in `~/.var/app/*/config/Claude` and `~/snap/*/current/.config/Claude`. If your install is elsewhere, use `CLAUDE_USER_DATA`.
@@ -292,7 +300,7 @@ $env:CLAUDE_USER_DATA = "D:\Apps\Claude"
 ## FAQ
 
 **Is this safe?**
-It is built to be. It backs up before every write, shows a dry run first, never deletes, and has `undo`. The code is small and MIT licensed, so you can read it.
+It is built to be. It backs up before every write, shows a dry run first, never deletes your chats (undo only removes what the undone run added), and has `undo`. The code is small and MIT licensed, so you can read it.
 
 **Does it move my transcripts?**
 No. Transcripts are shared on your machine already. Only the small sidebar entries are copied.

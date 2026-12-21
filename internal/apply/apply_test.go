@@ -1,6 +1,8 @@
 package apply
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -74,7 +76,7 @@ func TestAddCreatesExactBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Applied != 1 || res.Failed != 0 || res.BackupSet != nil {
+	if res.Applied != 1 || res.Failed != 0 || res.BackupSet == nil {
 		t.Fatalf("%+v", res)
 	}
 	dst := filepath.Join(e.dstDir, "local_1.json")
@@ -85,13 +87,38 @@ func TestAddCreatesExactBytes(t *testing.T) {
 	if _, err := os.Stat(dst + ".ccswitch-tmp"); !os.IsNotExist(err) {
 		t.Fatal("temp file left behind")
 	}
-	if _, err := os.Stat(e.backups); err == nil {
-		if ents, _ := os.ReadDir(e.backups); len(ents) != 0 {
-			t.Fatal("empty backup set not discarded")
-		}
+	// The add is recorded so undo can take it back: one "added" record with
+	// the written file's hash and no backup copy.
+	latest, err := backup.Latest(e.backups)
+	if err != nil || latest.ID != res.BackupSet.ID || len(latest.Files) != 1 {
+		t.Fatalf("backup set: %+v %v", latest, err)
+	}
+	rec := latest.Files[0]
+	sum := sha256.Sum256([]byte(raw))
+	if rec.Kind != backup.KindAdded || rec.Backup != "" || rec.Original != dst || rec.SessionID != "local_1" ||
+		rec.Sha256 != hex.EncodeToString(sum[:]) || rec.Size != int64(len(raw)) {
+		t.Fatalf("record %+v", rec)
+	}
+	if ents, _ := os.ReadDir(latest.Dir); len(ents) != 1 {
+		t.Fatalf("added file must not have a backup copy: %v", ents)
 	}
 	if strings.Join(progress, ",") != "added" {
 		t.Fatalf("events %v", progress)
+	}
+}
+
+func TestWriteWithoutBackupRootIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.put(t, e.src, "local_1", `{"sessionId":"local_1","lastActivityAt":5}`, 5)
+	res, err := Run(e.plan(t, plan.DefaultOptions()), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Failed != 1 || res.Applied != 0 || res.Events[0].Err == nil || !strings.Contains(res.Events[0].Err.Error(), "no backup folder configured") {
+		t.Fatalf("%+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(e.dstDir, "local_1.json")); !os.IsNotExist(err) {
+		t.Fatal("file written without a recorded change")
 	}
 }
 

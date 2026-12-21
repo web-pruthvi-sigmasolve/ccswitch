@@ -187,7 +187,10 @@ app writes. File mode copied from the destination bucket's existing files
    report that row as failed and continue (never abort mid-plan).
 3. After writing, re-read and verify `sessionId` parses; otherwise restore from
    backup immediately.
-4. `ccswitch undo` restores the latest backup set (or `--set <timestamp>`).
+4. `ccswitch undo` restores the latest backup set (or `--set <timestamp>`): it
+   restores replaced files and removes files the run added when they are
+   byte-identical to what was written (added files are recorded with their
+   sha256).
    Retention: keep the last 20 sets, prune on each run.
 5. A lock file in the config dir prevents two concurrent `ccswitch` runs.
 6. Detect a running Claude Desktop (process name `claude`, `Claude`,
