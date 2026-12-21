@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-21
+
 ### Added
 
 - `ccswitch undo` now also removes chats that the undone run added, when they are unchanged since. Every run that writes anything now creates a backup set.
@@ -79,7 +81,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
   deb, rpm and apk packages.
 - No network access and no telemetry.
 
-[Unreleased]: https://github.com/web-pruthvi-sigmasolve/ccswitch/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/web-pruthvi-sigmasolve/ccswitch/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/web-pruthvi-sigmasolve/ccswitch/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/web-pruthvi-sigmasolve/ccswitch/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/web-pruthvi-sigmasolve/ccswitch/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/web-pruthvi-sigmasolve/ccswitch/compare/v0.1.0...v0.1.1
